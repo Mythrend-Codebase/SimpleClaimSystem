@@ -6,6 +6,8 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 
+import com.coollord22.mythrendsurvival.MythrendSurvival;
+import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.entity.Player;
 import org.bukkit.permissions.PermissionAttachmentInfo;
@@ -127,7 +129,7 @@ public class CPlayer {
             }
         }
 
-        return n;
+        return Bukkit.getPluginManager().getPlugin("Survival") == null ? n : n + MythrendSurvival.getBonusClaims(playerId);
     }
 
     /**
@@ -477,7 +479,7 @@ public class CPlayer {
             }
         }
 
-        return n;
+        return Bukkit.getPluginManager().getPlugin("Survival") == null ? n : n + MythrendSurvival.getBonusChunks(playerId);
     }
 
     // --- Claim eligibility checks ---
