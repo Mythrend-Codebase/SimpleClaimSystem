@@ -93,7 +93,7 @@ public class ClaimListGui implements InventoryHolder {
      */
     public CompletableFuture<Boolean> loadItems(int page, String filter) {
     	
-    	return CompletableFuture.supplyAsync(() -> {
+    	return instance.supplyAsync(() -> {
     	
 	    	// Get player data
 	        String playerName = player.getName();

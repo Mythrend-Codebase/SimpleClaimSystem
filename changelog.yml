@@ -1,0 +1,11 @@
+# The changelog the Celestis Discord bot reads to announce each version (version.yml stays a single line:
+# the plugin reads its first line to tell admins an update is out).
+# Version
+version: 1.13.6
+
+# Update date
+date: 21/12/2026
+
+# Update notes
+update-notes:
+- "Dynmap shows every claim in every world"

@@ -5,8 +5,6 @@ import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ExecutionException;
 import java.util.stream.Collectors;
 
 import org.bukkit.Bukkit;
@@ -68,7 +66,9 @@ public class ProtectedAreaCommand implements CommandExecutor, TabCompleter {
      */
     @Override
     public List<String> onTabComplete(CommandSender sender, Command cmd, String alias, String[] args) {
-        CompletableFuture<List<String>> future = CompletableFuture.supplyAsync(() -> {
+        // Built right here: the suggestions come from memory, and waiting on the shared pool for them froze the
+        // server whenever another plugin stalled that pool.
+        java.util.function.Supplier<List<String>> future = () -> {
             List<String> completions = new ArrayList<>();
             if (args.length == 1) {
                 completions.addAll(getPrimaryCompletions(args));
@@ -78,13 +78,8 @@ public class ProtectedAreaCommand implements CommandExecutor, TabCompleter {
                 completions.addAll(getTertiaryCompletions(sender, args));
             }
             return completions;
-        });
-
-        try {
-            return future.get();
-        } catch (ExecutionException | InterruptedException e) {
-            return new ArrayList<>();
-        }
+        };
+        return future.get();
     }
 	
 	
@@ -216,58 +211,32 @@ public class ProtectedAreaCommand implements CommandExecutor, TabCompleter {
         		player.sendMessage(instance.getLanguage().getMessage("x-z-must-be-integer"));
         		return;
         	}
-        	if(instance.isFolia()) {
-        		world.getChunkAtAsync(X_, Z_).thenAccept(chunk -> {
-        			Set<Chunk> chunks = new HashSet<>(claim.getChunks());
-        			if(!chunks.contains(chunk)) {
-        				player.sendMessage(instance.getLanguage().getMessage("chunk-not-in-claim"));
-        				return;
-        			}
-        			chunks.remove(chunk);
-                    if(!instance.getMain().areChunksConnected(chunks)) {
-                    	player.sendMessage(instance.getLanguage().getMessage("chunks-are-not-connected-delchunk"));
-                    	return;
-                    }
-        			instance.getMain().removeClaimChunk(claim, chunk)
-	                	.thenAccept(success -> {
-	                		if (success) {
-	                			instance.executeEntitySync(player, () -> player.sendMessage(instance.getLanguage().getMessage("delete-chunk-success").replace("%chunk%", "["+args[2]+"]").replace("%claim-name%", claim.getName())));
-	                		} else {
-	                			instance.executeEntitySync(player, () -> player.sendMessage(instance.getLanguage().getMessage("error-delete-chunk")));
-	                		}
-	                	})
-	                    .exceptionally(ex -> {
-	                        instance.getLogger().severe("Async protected area operation failed: " + ex.getMessage());
-	                        ex.printStackTrace();
-	                        return null;
-	                    });
-        		});
-        	} else {
-        		Chunk chunk = world.getChunkAt(X_, Z_);
-    			Set<Chunk> chunks = new HashSet<>(claim.getChunks());
-    			if(!chunks.contains(chunk)) {
-    				player.sendMessage(instance.getLanguage().getMessage("chunk-not-in-claim"));
-    				return;
-    			}
-    			chunks.remove(chunk);
-                if(!instance.getMain().areChunksConnected(chunks)) {
-                	player.sendMessage(instance.getLanguage().getMessage("chunks-are-not-connected-delchunk"));
-                	return;
-                }
-    			instance.getMain().removeClaimChunk(claim, chunk)
-                	.thenAccept(success -> {
-                		if (success) {
-                			instance.executeEntitySync(player, () -> player.sendMessage(instance.getLanguage().getMessage("delete-chunk-success").replace("%chunk%", "["+args[2]+"]").replace("%claim-name%", claim.getName())));
-                		} else {
-                			instance.executeEntitySync(player, () -> player.sendMessage(instance.getLanguage().getMessage("error-delete-chunk")));
-                		}
-                	})
-                    .exceptionally(ex -> {
-                        instance.getLogger().severe("Async protected area operation failed: " + ex.getMessage());
-                        ex.printStackTrace();
-                        return null;
-                    });
+        	// The claim's own chunk with these coordinates: typed coordinates far away used to load (or generate) a
+        	// chunk just to compare it with the claim's.
+        	Chunk chunk = instance.getMain().findClaimChunk(claim, world.getName(), X_, Z_);
+        	if(chunk == null) {
+        		player.sendMessage(instance.getLanguage().getMessage("chunk-not-in-claim"));
+        		return;
         	}
+			Set<Chunk> chunks = new HashSet<>(claim.getChunks());
+			chunks.remove(chunk);
+            if(!instance.getMain().areChunksConnected(chunks)) {
+            	player.sendMessage(instance.getLanguage().getMessage("chunks-are-not-connected-delchunk"));
+            	return;
+            }
+			instance.getMain().removeClaimChunk(claim, chunk)
+            	.thenAccept(success -> {
+            		if (success) {
+            			instance.executeEntitySync(player, () -> player.sendMessage(instance.getLanguage().getMessage("delete-chunk-success").replace("%chunk%", "["+args[2]+"]").replace("%claim-name%", claim.getName())));
+            		} else {
+            			instance.executeEntitySync(player, () -> player.sendMessage(instance.getLanguage().getMessage("error-delete-chunk")));
+            		}
+            	})
+                .exceptionally(ex -> {
+                    instance.getLogger().severe("Async protected area operation failed: " + ex.getMessage());
+                    ex.printStackTrace();
+                    return null;
+                });
             return;
     	}
     	if (args[0].equalsIgnoreCase("merge")) {
@@ -883,6 +852,7 @@ public class ProtectedAreaCommand implements CommandExecutor, TabCompleter {
                 return;
             }
             new AdminGestionClaimMainGui(player,claim,instance);
+            return;
     	}
     	if(args[0].equalsIgnoreCase("bans")) {
     		if(claim == null) {

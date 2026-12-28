@@ -6,8 +6,6 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.UUID;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ExecutionException;
 import java.util.stream.Collectors;
 
 import org.bukkit.Bukkit;
@@ -65,7 +63,9 @@ public class ScsCommand implements CommandExecutor, TabCompleter {
      */
     @Override
     public List<String> onTabComplete(CommandSender sender, Command cmd, String alias, String[] args) {
-        CompletableFuture<List<String>> future = CompletableFuture.supplyAsync(() -> {
+        // Built right here: the suggestions come from memory, and waiting on the shared pool for them froze the
+        // server whenever another plugin stalled that pool.
+        java.util.function.Supplier<List<String>> future = () -> {
             List<String> completions = new ArrayList<>();
             if (args.length == 1) {
                 completions.addAll(getPrimaryCompletions(args));
@@ -86,13 +86,8 @@ public class ScsCommand implements CommandExecutor, TabCompleter {
             	completions.addAll(getFourCompletions(sender, args));
             }
             return completions;
-        });
-
-        try {
-            return future.get(); // Return the result from the CompletableFuture
-        } catch (ExecutionException | InterruptedException e) {
-            return new ArrayList<>();
-        }
+        };
+        return future.get();
     }
 	
 	
@@ -974,7 +969,9 @@ public class ScsCommand implements CommandExecutor, TabCompleter {
                 
                 File configFile = new File(instance.getDataFolder(), "config.yml");
                 FileConfiguration config = YamlConfiguration.loadConfiguration(configFile);
-                int new_amount = cTarget.getMaxClaims()+amount;
+                int current = cTarget.getMaxClaims();
+                // 0 is unlimited, and stays so
+                int new_amount = current == 0 ? 0 : current+amount;
                 config.set("players."+name+".max-claims", new_amount);
                 instance.getPlayerMain().updatePlayerConfigSettings(targetId, "max-claims", Double.valueOf(new_amount));
                 try {
@@ -1008,7 +1005,9 @@ public class ScsCommand implements CommandExecutor, TabCompleter {
 
                 File configFile = new File(instance.getDataFolder(), "config.yml");
                 FileConfiguration config = YamlConfiguration.loadConfiguration(configFile);
-                int new_amount = cTarget.getMaxRadiusClaims()+amount;
+                int current = cTarget.getMaxRadiusClaims();
+                // 0 is unlimited, and stays so
+                int new_amount = current == 0 ? 0 : current+amount;
                 config.set("players."+name+".max-radius-claims", new_amount);
                 instance.getPlayerMain().updatePlayerConfigSettings(targetId, "max-radius-claims", Double.valueOf(new_amount));
                 try {
@@ -1042,7 +1041,9 @@ public class ScsCommand implements CommandExecutor, TabCompleter {
                 
                 File configFile = new File(instance.getDataFolder(), "config.yml");
                 FileConfiguration config = YamlConfiguration.loadConfiguration(configFile);
-                int new_amount = cTarget.getMaxMembers()+amount;
+                int current = cTarget.getMaxMembers();
+                // 0 is unlimited, and stays so
+                int new_amount = current == 0 ? 0 : current+amount;
                 config.set("players."+name+".max-members", new_amount);
                 instance.getPlayerMain().updatePlayerConfigSettings(targetId, "max-members", Double.valueOf(new_amount));
                 try {
@@ -1076,7 +1077,9 @@ public class ScsCommand implements CommandExecutor, TabCompleter {
                 
                 File configFile = new File(instance.getDataFolder(), "config.yml");
                 FileConfiguration config = YamlConfiguration.loadConfiguration(configFile);
-                int new_amount = cTarget.getMaxChunksPerClaim()+amount;
+                int current = cTarget.getMaxChunksPerClaim();
+                // 0 is unlimited, and stays so
+                int new_amount = current == 0 ? 0 : current+amount;
                 config.set("players."+name+".max-chunks-per-claim", new_amount);
                 instance.getPlayerMain().updatePlayerConfigSettings(targetId, "max-chunks-per-claim", Double.valueOf(new_amount));
                 try {
@@ -1110,7 +1113,9 @@ public class ScsCommand implements CommandExecutor, TabCompleter {
                 
                 File configFile = new File(instance.getDataFolder(), "config.yml");
                 FileConfiguration config = YamlConfiguration.loadConfiguration(configFile);
-                int new_amount = cTarget.getMaxChunksTotal()+amount;
+                int current = cTarget.getMaxChunksTotal();
+                // 0 is unlimited, and stays so
+                int new_amount = current == 0 ? 0 : current+amount;
                 config.set("players."+name+".max-chunks-total", new_amount);
                 instance.getPlayerMain().updatePlayerConfigSettings(targetId, "max-chunks-total", Double.valueOf(new_amount));
                 try {

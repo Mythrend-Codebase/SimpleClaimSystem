@@ -13,7 +13,6 @@ import java.util.Stack;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -66,10 +65,10 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
 	
 	
     /** A map of players currently in the process of creating a claim. */
-    public static Map<Player, Integer> isOnCreate = new HashMap<>();
+    public static Map<Player, Integer> isOnCreate = new ConcurrentHashMap<>();
     
     /** A map of players currently in the process of adding a chunk. */
-    public static Map<Player, String> isOnAdd = new HashMap<>();
+    public static Map<Player, String> isOnAdd = new ConcurrentHashMap<>();
     
     /** A map of invitations */
     public static Map<Player, Map<Player,String>> invitations = new HashMap<>();
@@ -120,7 +119,9 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
         String playerName = player.getName();
         Chunk chunk = player.getLocation().getChunk();
 
-        CompletableFuture<List<String>> future = CompletableFuture.supplyAsync(() -> {
+        // Built right here: the suggestions come from memory, and waiting on the shared pool for them froze the
+        // server whenever another plugin stalled that pool.
+        java.util.function.Supplier<List<String>> future = () -> {
             List<String> completions = new ArrayList<>();
             
             if (args.length == 1) {
@@ -135,13 +136,8 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
             }
 
             return completions;
-        });
-
-        try {
-            return future.get();
-        } catch (ExecutionException | InterruptedException e) {
-            return Collections.emptyList();
-        }
+        };
+        return future.get();
     }
     
     
@@ -285,58 +281,32 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
         		player.sendMessage(instance.getLanguage().getMessage("x-z-must-be-integer"));
         		return;
         	}
-        	if(instance.isFolia()) {
-        		world.getChunkAtAsync(X_, Z_).thenAccept(chunk -> {
-        			Set<Chunk> chunks = new HashSet<>(claim.getChunks());
-        			if(!chunks.contains(chunk)) {
-        				player.sendMessage(instance.getLanguage().getMessage("chunk-not-in-claim"));
-        				return;
-        			}
-        			chunks.remove(chunk);
-                    if(!instance.getMain().areChunksConnected(chunks)) {
-                    	player.sendMessage(instance.getLanguage().getMessage("chunks-are-not-connected-delchunk"));
-                    	return;
-                    }
-        			instance.getMain().removeClaimChunk(claim, chunk)
-	                	.thenAccept(success -> {
-	                		if (success) {
-	                			instance.executeEntitySync(player, () -> player.sendMessage(instance.getLanguage().getMessage("delete-chunk-success").replace("%chunk%", "["+args[2]+"]").replace("%claim-name%", claim.getName())));
-	                		} else {
-	                			instance.executeEntitySync(player, () -> player.sendMessage(instance.getLanguage().getMessage("error-delete-chunk")));
-	                		}
-	                	})
-	                    .exceptionally(ex -> {
-	                        instance.getLogger().severe("Async claim operation failed: " + ex.getMessage());
-	                        ex.printStackTrace();
-	                        return null;
-	                    });
-        		});
-        	} else {
-        		Chunk chunk = world.getChunkAt(X_, Z_);
-    			Set<Chunk> chunks = new HashSet<>(claim.getChunks());
-    			if(!chunks.contains(chunk)) {
-    				player.sendMessage(instance.getLanguage().getMessage("chunk-not-in-claim"));
-    				return;
-    			}
-    			chunks.remove(chunk);
-                if(!instance.getMain().areChunksConnected(chunks)) {
-                	player.sendMessage(instance.getLanguage().getMessage("chunks-are-not-connected-delchunk"));
-                	return;
-                }
-    			instance.getMain().removeClaimChunk(claim, chunk)
-                	.thenAccept(success -> {
-                		if (success) {
-                			instance.executeEntitySync(player, () -> player.sendMessage(instance.getLanguage().getMessage("delete-chunk-success").replace("%chunk%", "["+args[2]+"]").replace("%claim-name%", claim.getName())));
-                		} else {
-                			instance.executeEntitySync(player, () -> player.sendMessage(instance.getLanguage().getMessage("error-delete-chunk")));
-                		}
-                	})
-                    .exceptionally(ex -> {
-                        instance.getLogger().severe("Async claim operation failed: " + ex.getMessage());
-                        ex.printStackTrace();
-                        return null;
-                    });
+        	// The claim's own chunk with these coordinates: typed coordinates far away used to load (or generate) a
+        	// chunk just to compare it with the claim's.
+        	Chunk chunk = instance.getMain().findClaimChunk(claim, world.getName(), X_, Z_);
+        	if(chunk == null) {
+        		player.sendMessage(instance.getLanguage().getMessage("chunk-not-in-claim"));
+        		return;
         	}
+			Set<Chunk> chunks = new HashSet<>(claim.getChunks());
+			chunks.remove(chunk);
+            if(!instance.getMain().areChunksConnected(chunks)) {
+            	player.sendMessage(instance.getLanguage().getMessage("chunks-are-not-connected-delchunk"));
+            	return;
+            }
+			instance.getMain().removeClaimChunk(claim, chunk)
+            	.thenAccept(success -> {
+            		if (success) {
+            			instance.executeEntitySync(player, () -> player.sendMessage(instance.getLanguage().getMessage("delete-chunk-success").replace("%chunk%", "["+args[2]+"]").replace("%claim-name%", claim.getName())));
+            		} else {
+            			instance.executeEntitySync(player, () -> player.sendMessage(instance.getLanguage().getMessage("error-delete-chunk")));
+            		}
+            	})
+                .exceptionally(ex -> {
+                    instance.getLogger().severe("Async claim operation failed: " + ex.getMessage());
+                    ex.printStackTrace();
+                    return null;
+                });
             return;
     	}
     	if (args[0].equalsIgnoreCase("merge")) {
@@ -1135,6 +1105,10 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
             return;
         }
         if (args[0].equalsIgnoreCase("sell")) {
+            if (!instance.getPlayerMain().checkPermPlayer(player, "scs.command.claim.sell")) {
+            	player.sendMessage(instance.getLanguage().getMessage("cmd-no-permission"));
+                return;
+            }
             if (!instance.getSettings().getBooleanSetting("economy")) {
             	player.sendMessage(instance.getLanguage().getMessage("economy-disabled"));
                 return;
@@ -1347,9 +1321,14 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
                 return;
             }
             Chunk chunk = player.getLocation().getChunk();
+            // WorldGuard regions that do not allow claims, as for /claim: a claim could be stretched into spawn.
+            if (instance.getSettings().getBooleanSetting("worldguard") && !instance.getWorldGuard().checkFlagClaimInChunk(chunk)) {
+                player.sendMessage(instance.getLanguage().getMessage("worldguard-cannot-claim-in-region"));
+                return;
+            }
             if(instance.getMain().checkIfClaimExists(chunk)) {
             	Claim claim_target = instance.getMain().getClaim(chunk);
-            	if(claim_target.getOwner().equalsIgnoreCase(playerName)) {
+            	if(claim_target.getUUID().equals(player.getUniqueId())) {
             		if(claim_target.equals(claim)) {
             			player.sendMessage(instance.getLanguage().getMessage("add-chunk-already-in-claim")
             					.replace("%claim-name%", claim.getName()));
@@ -1366,7 +1345,7 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
             	}
             }
             Set<Chunk> chunks = new HashSet<>(claim.getChunks());
-            if(!cPlayer.canClaimTotalWithNumber(instance.getMain().getAllChunksFromAllClaims(playerName).size()+1)) {
+            if(!cPlayer.canClaimTotalWithNumber(instance.getMain().countPlayerChunks(player.getUniqueId())+1)) {
             	player.sendMessage(instance.getLanguage().getMessage("cant-claim-with-so-many-chunks"));
             	return;
             }
@@ -1387,7 +1366,7 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
             double[] price = {0};
             if (instance.getSettings().getBooleanSetting("economy") && instance.getSettings().getBooleanSetting("chunk-cost")) {
                 price[0] = instance.getSettings().getBooleanSetting("chunk-cost-multiplier") ? cPlayer.getChunkMultipliedCost(chunks.size()) : cPlayer.getChunkCost();
-                double balance = instance.getVault().getPlayerBalance(playerName);
+                double balance = instance.getVault().getPlayerBalance(player);
 
                 if (balance < price[0]) {
                 	instance.executeEntitySync(player, () -> player.sendMessage(instance.getLanguage().getMessage("buy-but-not-enough-money-claim").replace("%missing-price%", instance.getMain().getPrice(String.valueOf((double) Math.round((price[0] - balance)*100.0)/100.0))).replace("%money-symbol%", instance.getLanguage().getMessage("money-symbol"))));
@@ -1395,37 +1374,16 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
                 }
             }
             // Check if there is chunk near
-            instance.getMain().isAreaClaimFree(chunk, cPlayer.getClaimDistance(), playerName)
+            instance.getMain().isAreaClaimFree(chunk, cPlayer.getClaimDistance(), player.getUniqueId())
             	.thenAccept(successs -> {
             		if (successs) {
             			if (instance.getSettings().getBooleanSetting("claim-confirmation")) {
                         	if(isOnAdd.containsKey(player)) {
                         		isOnAdd.remove(player);
                         		
-                                // Make the player pay
-                                if (instance.getSettings().getBooleanSetting("economy") && instance.getSettings().getBooleanSetting("claim-cost")) {
-                                    instance.getVault().removePlayerBalance(playerName, price[0]);
-                                    if (price[0] > 0) instance.executeEntitySync(player, () -> player.sendMessage(instance.getLanguage().getMessage("you-paid-chunk").replace("%price%", instance.getMain().getPrice(String.valueOf((double) Math.round(price[0] * 100.0)/100.0))).replace("%money-symbol%", instance.getLanguage().getMessage("money-symbol"))));
-                                }
-                                
-                                // Add the chunk
-                                instance.getMain().addClaimChunk(claim, chunk)
-                	            	.thenAccept(success -> {
-                	            		if (success) {
-                	            			instance.executeEntitySync(player, () -> player.sendMessage(instance.getLanguage().getMessage("add-chunk-successful")
-                	            					.replace("%chunk%", "["+chunk.getWorld().getName()+";"+String.valueOf(chunk.getX())+";"+String.valueOf(chunk.getZ())+"]")
-                	            					.replace("%claim-name%", claim.getName())));
-                	            			if (instance.getSettings().getBooleanSetting("claim-particles")) instance.getMain().displayChunks(player, new CustomSet<>(claim.getChunks()), true, false);
-                	            			return;
-                	            		} else {
-                	            			instance.executeEntitySync(player, () -> player.sendMessage(instance.getLanguage().getMessage("error")));
-                	            		}
-                	            	})
-                	                .exceptionally(ex -> {
-                	                    instance.getLogger().severe("Async claim operation failed: " + ex.getMessage());
-                	                    ex.printStackTrace();
-                	                    return null;
-                	                });
+                                // The price set above (chunk-cost), taken with its answer checked, then the chunk added;
+                                // given back if it cannot be. It used to be taken only when claim-cost was on.
+                                instance.getMain().buyAndAddChunk(player, claim, chunk, price[0]);
                                 
                         	} else {
                         		isOnAdd.put(player,claim.getName());
@@ -1438,27 +1396,7 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
                         		new ChunkConfirmationGui(player,instance,price[0]);
                         	}
                         } else {
-                        	if (instance.getSettings().getBooleanSetting("economy") && instance.getSettings().getBooleanSetting("claim-cost")) {
-                                instance.getVault().removePlayerBalance(playerName, price[0]);
-                                if (price[0] > 0) instance.executeEntitySync(player, () -> player.sendMessage(instance.getLanguage().getMessage("you-paid-chunk").replace("%price%", instance.getMain().getPrice(String.valueOf((double) Math.round(price[0] * 100.0)/100.0))).replace("%money-symbol%", instance.getLanguage().getMessage("money-symbol"))));
-                        	}
-                            instance.getMain().addClaimChunk(claim, chunk)
-            	            	.thenAccept(success -> {
-            	            		if (success) {
-            	            			instance.executeEntitySync(player, () -> player.sendMessage(instance.getLanguage().getMessage("add-chunk-successful")
-            	            					.replace("%chunk%", "["+chunk.getWorld().getName()+";"+String.valueOf(chunk.getX())+";"+String.valueOf(chunk.getZ())+"]")
-            	            					.replace("%claim-name%", claim.getName())));
-            	            			if (instance.getSettings().getBooleanSetting("claim-particles")) instance.getMain().displayChunks(player, new CustomSet<>(claim.getChunks()), true, false);
-            	            			return;
-            	            		} else {
-            	            			instance.executeEntitySync(player, () -> player.sendMessage(instance.getLanguage().getMessage("error")));
-            	            		}
-            	            	})
-            	                .exceptionally(ex -> {
-            	                    instance.getLogger().severe("Async claim operation failed: " + ex.getMessage());
-            	                    ex.printStackTrace();
-            	                    return null;
-            	                });
+                        	instance.getMain().buyAndAddChunk(player, claim, chunk, price[0]);
                         }
             		} else {
             			instance.executeEntitySync(player, () -> player.sendMessage(instance.getLanguage().getMessage("cannot-claim-because-claim-near")));
@@ -1890,7 +1828,7 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
                         return;
                     }
                     Set<Chunk> chunks = new HashSet<>();
-                    instance.getMain().getPlayerClaims(playerName).forEach(c -> c.getChunks().forEach(chunk -> chunks.add(chunk)));
+                    instance.getMain().getPlayerClaims(uuid[0]).forEach(c -> c.getChunks().forEach(chunk -> chunks.add(chunk)));
                     instance.getMain().displayChunks(player, new CustomSet<>(chunks), false, true);
             	});
             };
@@ -2094,22 +2032,25 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
             	player.sendMessage(instance.getLanguage().getMessage("cmd-no-permission"));
                 return;
             }
+            if (!instance.getSettings().getBooleanSetting("economy")) {
+            	player.sendMessage(instance.getLanguage().getMessage("economy-disabled"));
+                return;
+            }
             Chunk chunk = player.getLocation().getChunk();
             if (!instance.getMain().checkIfClaimExists(chunk)) {
             	player.sendMessage(instance.getLanguage().getMessage("free-territory"));
                 return;
             }
             Claim claim = instance.getMain().getClaimFromChunk(chunk);
-            if(claim.getOwner().equalsIgnoreCase(playerName)) {
+            // The owner by account: a name released by its old owner can be someone else's.
+            if(claim.getUUID().equals(player.getUniqueId())) {
             	player.sendMessage(instance.getLanguage().getMessage("can-not-buy-your-own-claim"));
             	return;
             }
     		if(claim.getSale()) {
-    			String old_owner = claim.getOwner();
-    			String old_name = claim.getName();
 	            long price = claim.getPrice();
-	            long balance = (long) instance.getVault().getPlayerBalance(playerName);
-	            // Money checking
+	            double balance = instance.getVault().getPlayerBalance(player);
+	            // Money checking (checked again when it is taken)
 	            if (balance < price) {
 	            	player.sendMessage(instance.getLanguage().getMessage("buy-but-not-enough-money"));
 	                return;
@@ -2120,38 +2061,19 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
 		            return;
 		        }
                 // Check if player can claim with all these chunks (total)
-                if (!cPlayer.canClaimTotalWithNumber(instance.getMain().getAllChunksFromAllClaims(playerName).size()+claim.getChunks().size())) {
+                if (!cPlayer.canClaimTotalWithNumber(instance.getMain().countPlayerChunks(player.getUniqueId())+claim.getChunks().size())) {
                 	player.sendMessage(instance.getLanguage().getMessage("cant-claim-with-so-many-chunks"));
                     return;
                 }
-                // Check if there is chunk near
-                instance.getMain().isAreaClaimFree(chunk, cPlayer.getClaimDistance(), playerName)
-                	.thenAccept(successs -> {
-                		if (successs) {
-                			instance.getMain().sellChunk(player, claim)
-	            				.thenAccept(success -> {
-	            					if (success) {
-	            						instance.executeEntitySync(player, () -> player.sendMessage(instance.getLanguage().getMessage("buy-claim-success").replace("%name%", old_name).replace("%price%", instance.getMain().getPrice(price)).replace("%owner%", old_owner.equalsIgnoreCase("*") ? "protected areas" : old_owner).replace("%money-symbol%", instance.getLanguage().getMessage("money-symbol"))));
-	                	                if(!old_owner.equalsIgnoreCase("*")) {
-	                    	                Player target = Bukkit.getPlayer(old_owner);
-	                    	                if(target != null && target.isOnline()) {
-	                    	                	instance.executeEntitySync(target, () -> target.sendMessage(instance.getLanguage().getMessage("claim-was-sold").replace("%name%", old_name).replace("%buyer%", playerName).replace("%price%", instance.getMain().getPrice(price)).replace("%money-symbol%", instance.getLanguage().getMessage("money-symbol"))));
-	                    	                }
-	                	                }
-	            					} else {
-	            						instance.executeEntitySync(player, () -> player.sendMessage(instance.getLanguage().getMessage("error")));
-	            					}
-	            				})
-	                            .exceptionally(ex -> {
-	                                instance.getLogger().severe("Async claim operation failed: " + ex.getMessage());
-	                                ex.printStackTrace();
-	                                return null;
-	                            });
-                			return;
-                		} else {
+                // Check if there is a claim of someone else near this one (the claim itself and the buyer's own do not count)
+                instance.getMain().isAreaClaimFreeAround(claim, cPlayer.getClaimDistance(), player.getUniqueId())
+                	.thenAccept(free -> {
+                		if (!free) {
                 			instance.executeEntitySync(player, () -> player.sendMessage(instance.getLanguage().getMessage("cannot-claim-because-claim-near")));
-                        	return;
+                			return;
                 		}
+                		// Money first with its answer checked, one purchase at a time, handed over only if still for sale
+                		instance.getMain().buyClaim(player, claim, null);
                 	})
                     .exceptionally(ex -> {
                         instance.getLogger().severe("Async claim operation failed: " + ex.getMessage());
@@ -2538,6 +2460,8 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
             	player.sendMessage(instance.getLanguage().getMessage("cant-radius-claim"));
                 return;
             }
+            // The center as the player stands now, read here on their thread: the steps below run elsewhere.
+            Chunk center = player.getLocation().getChunk();
             getChunksInRadius(player, player.getLocation(), radius, instance).thenAccept(chunks -> {
 
 	            // Check if all claims are free to claim
@@ -2556,7 +2480,7 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
 	            }
 	            
 	            // Check if there is chunk near
-	            instance.getMain().isAreaClaimFree(player.getLocation().getChunk(), cPlayer.getClaimDistance()+radius, playerName)
+	            instance.getMain().isAreaClaimFree(center, cPlayer.getClaimDistance()+radius, player.getUniqueId())
 	            	.thenAccept(successs -> {
 	            		if (successs) {
 	            			// Check if player can claim
@@ -2566,7 +2490,7 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
 	        	            }
 	        	            
 	        	            // Check if player can claim with all these chunks (total)
-	        	            if (!cPlayer.canClaimTotalWithNumber(instance.getMain().getAllChunksFromAllClaims(playerName).size()+chunksToClaim.size())) {
+	        	            if (!cPlayer.canClaimTotalWithNumber(instance.getMain().countPlayerChunks(player.getUniqueId())+chunksToClaim.size())) {
 	        	            	instance.executeEntitySync(player, () -> player.sendMessage(instance.getLanguage().getMessage("cant-claim-with-so-many-chunks")));
 	        	                return;
 	        	            }
@@ -2581,7 +2505,7 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
 	        	            double[] price = {0};
 	        	            if (instance.getSettings().getBooleanSetting("economy") && instance.getSettings().getBooleanSetting("claim-cost")) {
 		        	            price[0] = instance.getMain().calculateClaimPrice(cPlayer, chunksToClaim.size());
-		        	            double balance = instance.getVault().getPlayerBalance(playerName);
+		        	            double balance = instance.getVault().getPlayerBalance(player);
 		        	            if (balance < price[0]) {
 		        	            	instance.executeEntitySync(player, () -> player.sendMessage(instance.getLanguage().getMessage("buy-but-not-enough-money-claim").replace("%missing-price%", instance.getMain().getNumberSeparate(String.valueOf((double) Math.round((price[0] - balance)*100.0)/100.0))).replace("%money-symbol%", instance.getLanguage().getMessage("money-symbol"))));
 		        	                return;
@@ -2592,33 +2516,9 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
 	                            if (isOnCreate.containsKey(player)) {
 	                                isOnCreate.remove(player);
 	                                
-	                                // Make player pay
-	                                if (instance.getSettings().getBooleanSetting("economy") && instance.getSettings().getBooleanSetting("claim-cost")) {
-		                	            instance.getVault().removePlayerBalance(playerName, price[0]);
-		                	            if(price[0] > 0) instance.executeEntitySync(player, () -> player.sendMessage(instance.getLanguage().getMessage("you-paid-claim").replace("%price%", instance.getMain().getPrice(String.valueOf((double) Math.round(price[0] * 100.0)/100.0))).replace("%money-symbol%", instance.getLanguage().getMessage("money-symbol"))));
-	                                }
-		                	            
-	                	            // Create claim
-	                	            instance.getMain().createClaimRadius(player, new CustomSet<>(chunks), radius)
-	        	                    	.thenAccept(success -> {
-	        	                    		if (success) {
-	        	                	            if (instance.getSettings().getBooleanSetting("claim-particles")) {
-	        	                	                instance.getMain().displayChunkBorderWithRadius(player, radius);
-	        	                	            }
-	        	                	            instance.executeAsyncLocation(() -> {
-		        	                	            Claim claim = instance.getMain().getClaim(player.getLocation().getChunk());
-		        	                	            int remainingClaims = cPlayer.getMaxClaims() - cPlayer.getClaimsCount();
-		        	                	            instance.executeEntitySync(player, () -> player.sendMessage(instance.getLanguage().getMessage("create-claim-radius-success").replace("%number%", instance.getMain().getNumberSeparate(String.valueOf(chunks.size()))).replace("%remaining-claims%", instance.getMain().getNumberSeparate(String.valueOf(remainingClaims))).replace("%claim-name%", claim.getName())));
-	        	                	            }, player.getLocation());
-	        	                    		} else {
-	        	                    			instance.executeEntitySync(player, () -> player.sendMessage(instance.getLanguage().getMessage("error")));
-	        	                    		}
-	        	                    	})
-	                	                .exceptionally(ex -> {
-	                	                    instance.getLogger().severe("Async claim operation failed: " + ex.getMessage());
-	                	                    ex.printStackTrace();
-	                	                    return null;
-	                	                });
+	                	            // The chunks reserved, the price taken with its answer checked, then the claim made;
+	                	            // given back if it cannot be.
+	                	            instance.getMain().buyAndCreateClaimRadius(player, cPlayer, chunks, radius, price[0]);
 	                                return;
 	                            }
 	                            isOnCreate.put(player,radius);
@@ -2631,33 +2531,10 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
 	                            new ClaimConfirmationGui(player,instance,price[0]);
 	                            return;
 	                        }
-	                        // Make player pay
-	                        if (instance.getSettings().getBooleanSetting("economy") && instance.getSettings().getBooleanSetting("claim-cost")) {
-		        	            instance.getVault().removePlayerBalance(playerName, price[0]);
-		        	            instance.executeEntitySync(player, () -> player.sendMessage(instance.getLanguage().getMessage("you-paid-claim").replace("%price%", instance.getMain().getPrice(String.valueOf((double) Math.round(price[0] * 100.0)/100.0))).replace("%money-symbol%", instance.getLanguage().getMessage("money-symbol"))));
-	                        }
 		        	            
-	        	            // Create claim
-	        	            instance.getMain().createClaimRadius(player, new CustomSet<>(chunks), radius)
-	                        	.thenAccept(success -> {
-	                        		if (success) {
-	                    	            if (instance.getSettings().getBooleanSetting("claim-particles")) {
-	                    	                instance.getMain().displayChunkBorderWithRadius(player, radius);
-	                    	            }
-	                    	            instance.executeAsyncLocation(() -> {
-		                    	            Claim claim = instance.getMain().getClaim(player.getLocation().getChunk());
-		                    	            int remainingClaims = cPlayer.getMaxClaims() - cPlayer.getClaimsCount();
-		                    	            instance.executeEntitySync(player, () -> player.sendMessage(instance.getLanguage().getMessage("create-claim-radius-success").replace("%number%", instance.getMain().getNumberSeparate(String.valueOf(chunks.size()))).replace("%remaining-claims%", instance.getMain().getNumberSeparate(String.valueOf(remainingClaims))).replace("%claim-name%", claim.getName())));
-	                    	            }, player.getLocation());
-	                        		} else {
-	                        			instance.executeEntitySync(player, () -> player.sendMessage(instance.getLanguage().getMessage("error")));
-	                        		}
-	                        	})
-	        	                .exceptionally(ex -> {
-	        	                    instance.getLogger().severe("Async claim operation failed: " + ex.getMessage());
-	        	                    ex.printStackTrace();
-	        	                    return null;
-	        	                });
+	        	            // The chunks reserved, the price taken with its answer checked, then the claim made; given back
+	        	            // if it cannot be.
+	        	            instance.getMain().buyAndCreateClaimRadius(player, cPlayer, chunks, radius, price[0]);
 	            		} else {
 	            			instance.executeEntitySync(player, () -> player.sendMessage(instance.getLanguage().getMessage("cannot-claim-because-claim-near")));
 	    	            	return;
@@ -2695,7 +2572,7 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
     		String owner = claim.getOwner();
             if (owner.equals("*")) {
                 player.sendMessage(instance.getLanguage().getMessage("create-error-protected-area"));
-            } else if (owner.equals(player.getName())) {
+            } else if (claim.getUUID().equals(player.getUniqueId())) {
             	if(instance.getPlayerMain().checkPermPlayer(player, "scs.command.claim.main")) {
                     if(instance.getSettings().getBooleanSetting("floodgate")) {
                     	if(FloodgateApi.getInstance().isFloodgatePlayer(player.getUniqueId())) {
@@ -2729,7 +2606,7 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
         if (instance.getSettings().getBooleanSetting("claim-confirmation")) {
             
             // Check if there is chunk near
-            instance.getMain().isAreaClaimFree(chunk, cPlayer.getClaimDistance(), playerName)
+            instance.getMain().isAreaClaimFree(chunk, cPlayer.getClaimDistance(), player.getUniqueId())
             	.thenAccept(successs -> {
             		if (successs) {
             			// Check if the player can claim
@@ -2739,7 +2616,7 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
                         }
                         
                         // Check if player can claim with all these chunks (total)
-                        if (!cPlayer.canClaimTotalWithNumber(instance.getMain().getAllChunksFromAllClaims(playerName).size()+1)) {
+                        if (!cPlayer.canClaimTotalWithNumber(instance.getMain().countPlayerChunks(player.getUniqueId())+1)) {
                         	instance.executeEntitySync(player, () -> player.sendMessage(instance.getLanguage().getMessage("cant-claim-with-so-many-chunks")));
                             return;
                         }
@@ -2748,7 +2625,7 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
                         double[] price = {0};
                         if (instance.getSettings().getBooleanSetting("economy") && instance.getSettings().getBooleanSetting("claim-cost")) {
                             price[0] = instance.getSettings().getBooleanSetting("claim-cost-multiplier") ? cPlayer.getMultipliedCost() : cPlayer.getCost();
-                            double balance = instance.getVault().getPlayerBalance(playerName);
+                            double balance = instance.getVault().getPlayerBalance(player);
 
                             if (balance < price[0]) {
                             	instance.executeEntitySync(player, () -> player.sendMessage(instance.getLanguage().getMessage("buy-but-not-enough-money-claim").replace("%missing-price%", instance.getMain().getPrice(String.valueOf((double) Math.round((price[0] - balance)*100.0)/100.0))).replace("%money-symbol%", instance.getLanguage().getMessage("money-symbol"))));
@@ -2759,28 +2636,9 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
                         if (isOnCreate.containsKey(player)) {
                             isOnCreate.remove(player);
                             
-                            // Make the player pay
-                            if (instance.getSettings().getBooleanSetting("economy") && instance.getSettings().getBooleanSetting("claim-cost")) {
-                                instance.getVault().removePlayerBalance(playerName, price[0]);
-                                if (price[0] > 0) instance.executeEntitySync(player, () -> player.sendMessage(instance.getLanguage().getMessage("you-paid-claim").replace("%price%", instance.getMain().getPrice(String.valueOf((double) Math.round(price[0] * 100.0)/100.0))).replace("%money-symbol%", instance.getLanguage().getMessage("money-symbol"))));
-                            }
-                            
-                            // Create claim
-                            instance.getMain().createClaim(player, chunk)
-            	            	.thenAccept(success -> {
-            	            		if (success) {
-            	            			int remainingClaims = cPlayer.getMaxClaims() - cPlayer.getClaimsCount();
-            	            			instance.executeEntitySync(player, () -> player.sendMessage(instance.getLanguage().getMessage("create-claim-success").replace("%remaining-claims%", instance.getMain().getNumberSeparate(String.valueOf(remainingClaims)))));
-            	            			if (instance.getSettings().getBooleanSetting("claim-particles")) instance.getMain().displayChunks(player, new CustomSet<>(Set.of(chunk)), true, false);
-            	            		} else {
-            	            			instance.executeEntitySync(player, () -> player.sendMessage(instance.getLanguage().getMessage("error")));
-            	            		}
-            	            	})
-            	                .exceptionally(ex -> {
-            	                    instance.getLogger().severe("Async claim operation failed: " + ex.getMessage());
-            	                    ex.printStackTrace();
-            	                    return null;
-            	                });
+                            // The chunk reserved, the price taken with its answer checked, then the claim made; given
+                            // back if it cannot be.
+                            instance.getMain().buyAndCreateClaim(player, cPlayer, chunk, price[0]);
                         } else {
                             isOnCreate.put(player,0);
                             if(instance.getSettings().getBooleanSetting("floodgate")) {
@@ -2805,7 +2663,7 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
         }
         
         // Check if there is chunk near
-        instance.getMain().isAreaClaimFree(chunk, cPlayer.getClaimDistance(), playerName)
+        instance.getMain().isAreaClaimFree(chunk, cPlayer.getClaimDistance(), player.getUniqueId())
         		.thenAccept(successs -> {
         			if (successs) {
         		        // Check if the player can claim
@@ -2815,41 +2673,27 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
         		        }
         		        
                         // Check if player can claim with all these chunks (total)
-                        if (!cPlayer.canClaimTotalWithNumber(instance.getMain().getAllChunksFromAllClaims(playerName).size()+1)) {
+                        if (!cPlayer.canClaimTotalWithNumber(instance.getMain().countPlayerChunks(player.getUniqueId())+1)) {
                         	instance.executeEntitySync(player, () -> player.sendMessage(instance.getLanguage().getMessage("cant-claim-with-so-many-chunks")));
                             return;
                         }
         		        
         		        // Check if the player can pay
+        		        double price = 0;
         		        if (instance.getSettings().getBooleanSetting("economy") && instance.getSettings().getBooleanSetting("claim-cost")) {
-        		            double price = instance.getSettings().getBooleanSetting("claim-cost-multiplier") ? cPlayer.getMultipliedCost() : cPlayer.getCost();
-        		            double balance = instance.getVault().getPlayerBalance(playerName);
+        		            price = instance.getSettings().getBooleanSetting("claim-cost-multiplier") ? cPlayer.getMultipliedCost() : cPlayer.getCost();
+        		            double balance = instance.getVault().getPlayerBalance(player);
+        		            double missing = price - balance;
 
-        		            if (balance < price) {
-        		            	instance.executeEntitySync(player, () -> player.sendMessage(instance.getLanguage().getMessage("buy-but-not-enough-money-claim").replace("%missing-price%", instance.getMain().getPrice(String.valueOf((double) Math.round((price - balance)*100.0)/100.0))).replace("%money-symbol%", instance.getLanguage().getMessage("money-symbol"))));
+        		            if (missing > 0) {
+        		            	instance.executeEntitySync(player, () -> player.sendMessage(instance.getLanguage().getMessage("buy-but-not-enough-money-claim").replace("%missing-price%", instance.getMain().getPrice(String.valueOf((double) Math.round(missing*100.0)/100.0))).replace("%money-symbol%", instance.getLanguage().getMessage("money-symbol"))));
         		                return;
         		            }
-
-        		            instance.getVault().removePlayerBalance(playerName, price);
-        		            if (price > 0) instance.executeEntitySync(player, () -> player.sendMessage(instance.getLanguage().getMessage("you-paid-claim").replace("%price%", instance.getMain().getPrice(String.valueOf((double) Math.round(price * 100.0)/100.0))).replace("%money-symbol%", instance.getLanguage().getMessage("money-symbol"))));
         		        }
         		        
-        		        // Create claim
-        		        instance.getMain().createClaim(player, chunk)
-        		        	.thenAccept(success -> {
-        		        		if (success) {
-        		        			int remainingClaims = cPlayer.getMaxClaims() - cPlayer.getClaimsCount();
-        		        			instance.executeEntitySync(player, () -> player.sendMessage(instance.getLanguage().getMessage("create-claim-success").replace("%remaining-claims%", String.valueOf(remainingClaims))));
-        		        			if (instance.getSettings().getBooleanSetting("claim-particles")) instance.getMain().displayChunks(player, new CustomSet<>(Set.of(chunk)), true, false);
-        		        		} else {
-        		        			instance.executeEntitySync(player, () -> player.sendMessage(instance.getLanguage().getMessage("error")));
-        		        		}
-        		        	})
-        		            .exceptionally(ex -> {
-        		                instance.getLogger().severe("Async claim operation failed: " + ex.getMessage());
-        		                ex.printStackTrace();
-        		                return null;
-        		            });
+        		        // The chunk reserved, the price taken with its answer checked, then the claim made; given back if
+        		        // it cannot be.
+        		        instance.getMain().buyAndCreateClaim(player, cPlayer, chunk, price);
         			} else {
         				instance.executeEntitySync(player, () -> player.sendMessage(instance.getLanguage().getMessage("cannot-claim-because-claim-near")));
         	        	return;
@@ -3057,62 +2901,18 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
      * @return a CompletableFuture containing the set of chunks within the radius
      */
     public static CompletableFuture<Set<Chunk>> getChunksInRadius(Player player, Location center, int radius, SimpleClaimSystem instance) {
-        
-        player.sendMessage(instance.getLanguage().getMessage("chunk-are-loading")
-                .replace("%chunks-count%", instance.getMain().getNumberSeparate(String.valueOf(calculateNumberOfChunks(radius)))));
-
-        Set<Chunk> chunks = ConcurrentHashMap.newKeySet(); // Thread-safe set
+        // The chunks are only named here, by their coordinates: none is loaded. They used to be loaded (or generated)
+        // all at once, from other threads on Paper, for a check that only needs where they are.
+        Set<Chunk> chunks = new HashSet<>();
         World world = center.getWorld();
-        Chunk centerChunk = center.getChunk();
-        int centerX = centerChunk.getX();
-        int centerZ = centerChunk.getZ();
-        AtomicInteger loadedChunks = new AtomicInteger(0);
-        int totalChunks = calculateNumberOfChunks(radius);
-
-        if (instance.isFolia()) {
-            List<CompletableFuture<Void>> futures = IntStream.rangeClosed(centerX - radius, centerX + radius)
-                    .parallel()
-                    .boxed()
-                    .flatMap(x -> IntStream.rangeClosed(centerZ - radius, centerZ + radius)
-                            .mapToObj(z -> world.getChunkAtAsync(x, z)
-                                    .thenAccept(chunk -> {
-                                        chunks.add(chunk);
-                                        int count = loadedChunks.incrementAndGet();
-                                        if (count % 1000 == 0) {
-                                            instance.executeEntitySync(player, () -> player.sendMessage(instance.getLanguage().getMessage("chunk-while-loading")
-                                                    .replace("%loaded-chunks%", instance.getMain().getNumberSeparate(String.valueOf(count)))
-                                                    .replace("%chunks-count%", instance.getMain().getNumberSeparate(String.valueOf(totalChunks)))));
-                                        }
-                                    })
-                                    .exceptionally(ex -> {
-                                        instance.getLogger().severe("Async claim operation failed: " + ex.getMessage());
-                                        ex.printStackTrace();
-                                        return null;
-                                    })))
-                    .collect(Collectors.toList());
-
-            return CompletableFuture.allOf(futures.toArray(new CompletableFuture[0]))
-                    .thenApply(v -> chunks);
-        } else {
-            return CompletableFuture.runAsync(() -> {
-                IntStream.rangeClosed(centerX - radius, centerX + radius)
-                	.parallel()
-                    .boxed()
-                    .flatMap(x -> IntStream.rangeClosed(centerZ - radius, centerZ + radius)
-                            .mapToObj(z -> {
-                                Chunk chunk = world.getChunkAt(x, z);
-                                chunks.add(chunk);
-                                int count = loadedChunks.incrementAndGet();
-                                if (count % 1000 == 0) {
-                                    instance.executeEntitySync(player, () -> player.sendMessage(instance.getLanguage().getMessage("chunk-while-loading")
-                                            .replace("%loaded-chunks%", instance.getMain().getNumberSeparate(String.valueOf(count)))
-                                            .replace("%chunks-count%", instance.getMain().getNumberSeparate(String.valueOf(totalChunks)))));
-                                }
-                                return chunk;
-                            }))
-                    .collect(Collectors.toList());
-            }).thenApply(v -> chunks);
+        int centerX = center.getBlockX() >> 4;
+        int centerZ = center.getBlockZ() >> 4;
+        for (int x = centerX - radius; x <= centerX + radius; x++) {
+            for (int z = centerZ - radius; z <= centerZ + radius; z++) {
+                chunks.add(ClaimMain.chunkAt(world, x, z));
+            }
         }
+        return CompletableFuture.completedFuture(chunks);
     }
 
     

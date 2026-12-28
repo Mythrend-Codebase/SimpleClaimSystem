@@ -96,6 +96,15 @@ public class CPlayer {
     public CScoreboard getScoreboard() { return this.scoreboard; }
 
     // --- Permission-based limit getters ---
+    // They only read granted permissions: getEffectivePermissions also lists negated ones,
+    // and a negated scs.claim.0 or scs.claim-cost.0 must not lift a limit or a price.
+
+    /**
+     * Merges two limits, keeping the higher one: 0 is unlimited, so it wins over any number.
+     */
+    private static int higherLimit(int a, int b) {
+        return a == 0 || b == 0 ? 0 : Math.max(a, b);
+    }
 
     /**
      * Gets the player's max claims based on permissions, player config, or group settings.
@@ -110,11 +119,12 @@ public class CPlayer {
         }
 
         int n = player.getEffectivePermissions().stream()
+            .filter(PermissionAttachmentInfo::getValue)
             .map(PermissionAttachmentInfo::getPermission)
             .map(CPlayerMain.CLAIM_PATTERN::matcher)
             .filter(Matcher::find)
             .mapToInt(matcher -> Integer.parseInt(matcher.group(1)))
-            .max().orElse(-1);
+            .reduce(CPlayer::higherLimit).orElse(-1);
 
         if (n == -1) {
             Map<String, Map<String, Double>> groupsSettings = instance.getSettings().getGroupsSettings();
@@ -123,7 +133,7 @@ public class CPlayer {
             for (Map.Entry<String, String> entry : groups.entrySet()) {
             	if(entry.getValue() != null) {
 	                if (instance.getPlayerMain().checkPermPlayer(player, entry.getValue())) {
-	                    n = Math.max(n, (int) Math.round(groupsSettings.get(entry.getKey()).get("max-claims")));
+	                    n = higherLimit(n, (int) Math.round(groupsSettings.get(entry.getKey()).get("max-claims")));
 	                }
             	}
             }
@@ -145,11 +155,12 @@ public class CPlayer {
         }
 
         int n = player.getEffectivePermissions().stream()
+            .filter(PermissionAttachmentInfo::getValue)
             .map(PermissionAttachmentInfo::getPermission)
             .map(CPlayerMain.RADIUS_PATTERN::matcher)
             .filter(Matcher::find)
             .mapToInt(matcher -> Integer.parseInt(matcher.group(1)))
-            .max().orElse(-1);
+            .reduce(CPlayer::higherLimit).orElse(-1);
 
         if (n == -1) {
             Map<String, Map<String, Double>> groupsSettings = instance.getSettings().getGroupsSettings();
@@ -158,7 +169,7 @@ public class CPlayer {
             for (Map.Entry<String, String> entry : groups.entrySet()) {
             	if(entry.getValue() != null) {
 	                if (instance.getPlayerMain().checkPermPlayer(player, entry.getValue())) {
-	                    n = Math.max(n, (int) Math.round(groupsSettings.get(entry.getKey()).get("max-radius-claims")));
+	                    n = higherLimit(n, (int) Math.round(groupsSettings.get(entry.getKey()).get("max-radius-claims")));
 	                }
             	}
             }
@@ -180,6 +191,7 @@ public class CPlayer {
         }
 
         int n = player.getEffectivePermissions().stream()
+            .filter(PermissionAttachmentInfo::getValue)
             .map(PermissionAttachmentInfo::getPermission)
             .map(CPlayerMain.DELAY_PATTERN::matcher)
             .filter(Matcher::find)
@@ -215,11 +227,12 @@ public class CPlayer {
         }
 
         int n = player.getEffectivePermissions().stream()
+            .filter(PermissionAttachmentInfo::getValue)
             .map(PermissionAttachmentInfo::getPermission)
             .map(CPlayerMain.MEMBERS_PATTERN::matcher)
             .filter(Matcher::find)
             .mapToInt(matcher -> Integer.parseInt(matcher.group(1)))
-            .max().orElse(-1);
+            .reduce(CPlayer::higherLimit).orElse(-1);
 
         if (n == -1) {
             Map<String, Map<String, Double>> groupsSettings = instance.getSettings().getGroupsSettings();
@@ -228,7 +241,7 @@ public class CPlayer {
             for (Map.Entry<String, String> entry : groups.entrySet()) {
             	if(entry.getValue() != null) {
 	                if (instance.getPlayerMain().checkPermPlayer(player, entry.getValue())) {
-	                    n = Math.max(n, (int) Math.round(groupsSettings.get(entry.getKey()).get("max-members")));
+	                    n = higherLimit(n, (int) Math.round(groupsSettings.get(entry.getKey()).get("max-members")));
 	                }
             	}
             }
@@ -250,6 +263,7 @@ public class CPlayer {
         }
 
         double n = player.getEffectivePermissions().stream()
+            .filter(PermissionAttachmentInfo::getValue)
             .map(PermissionAttachmentInfo::getPermission)
             .map(CPlayerMain.COST_PATTERN::matcher)
             .filter(Matcher::find)
@@ -285,6 +299,7 @@ public class CPlayer {
         }
 
         double n = player.getEffectivePermissions().stream()
+            .filter(PermissionAttachmentInfo::getValue)
             .map(PermissionAttachmentInfo::getPermission)
             .map(CPlayerMain.CHUNK_COST_PATTERN::matcher)
             .filter(Matcher::find)
@@ -320,6 +335,7 @@ public class CPlayer {
         }
 
         double n = player.getEffectivePermissions().stream()
+            .filter(PermissionAttachmentInfo::getValue)
             .map(PermissionAttachmentInfo::getPermission)
             .map(CPlayerMain.MULTIPLIER_PATTERN::matcher)
             .filter(Matcher::find)
@@ -355,6 +371,7 @@ public class CPlayer {
         }
 
         double n = player.getEffectivePermissions().stream()
+            .filter(PermissionAttachmentInfo::getValue)
             .map(PermissionAttachmentInfo::getPermission)
             .map(CPlayerMain.CHUNK_MULTIPLIER_PATTERN::matcher)
             .filter(Matcher::find)
@@ -390,11 +407,12 @@ public class CPlayer {
         }
 
         int n = player.getEffectivePermissions().stream()
+            .filter(PermissionAttachmentInfo::getValue)
             .map(PermissionAttachmentInfo::getPermission)
             .map(CPlayerMain.CHUNKS_PATTERN::matcher)
             .filter(Matcher::find)
             .mapToInt(matcher -> Integer.parseInt(matcher.group(1)))
-            .max().orElse(-1);
+            .reduce(CPlayer::higherLimit).orElse(-1);
 
         if (n == -1) {
             Map<String, Map<String, Double>> groupsSettings = instance.getSettings().getGroupsSettings();
@@ -403,7 +421,7 @@ public class CPlayer {
             for (Map.Entry<String, String> entry : groups.entrySet()) {
             	if(entry.getValue() != null) {
                     if (instance.getPlayerMain().checkPermPlayer(player, entry.getValue())) {
-                        n = Math.max(n, (int) Math.round(groupsSettings.get(entry.getKey()).get("max-chunks-per-claim")));
+                        n = higherLimit(n, (int) Math.round(groupsSettings.get(entry.getKey()).get("max-chunks-per-claim")));
                     }
             	}
             }
@@ -425,6 +443,7 @@ public class CPlayer {
         }
 
         int n = player.getEffectivePermissions().stream()
+            .filter(PermissionAttachmentInfo::getValue)
             .map(PermissionAttachmentInfo::getPermission)
             .map(CPlayerMain.DISTANCE_PATTERN::matcher)
             .filter(Matcher::find)
@@ -460,11 +479,12 @@ public class CPlayer {
         }
 
         int n = player.getEffectivePermissions().stream()
+            .filter(PermissionAttachmentInfo::getValue)
             .map(PermissionAttachmentInfo::getPermission)
             .map(CPlayerMain.CHUNKS_TOTAL_PATTERN::matcher)
             .filter(Matcher::find)
             .mapToInt(matcher -> Integer.parseInt(matcher.group(1)))
-            .max().orElse(-1);
+            .reduce(CPlayer::higherLimit).orElse(-1);
 
         if (n == -1) {
             Map<String, Map<String, Double>> groupsSettings = instance.getSettings().getGroupsSettings();
@@ -473,7 +493,7 @@ public class CPlayer {
             for (Map.Entry<String, String> entry : groups.entrySet()) {
             	if(entry.getValue() != null) {
 	                if (instance.getPlayerMain().checkPermPlayer(player, entry.getValue())) {
-	                    n = Math.max(n, (int) Math.round(groupsSettings.get(entry.getKey()).get("max-chunks-total")));
+	                    n = higherLimit(n, (int) Math.round(groupsSettings.get(entry.getKey()).get("max-chunks-total")));
 	                }
             	}
             }
@@ -564,7 +584,7 @@ public class CPlayer {
         Double cost = getCost();
         Double multiplier = getMultiplier();
         for(int i = 0; i < r; i++) {
-            price += cost * Math.pow(multiplier, (n - 1));
+            price += cost * Math.pow(multiplier, n);
             n++;
         }
         return Math.round(price * 100.0) / 100.0;

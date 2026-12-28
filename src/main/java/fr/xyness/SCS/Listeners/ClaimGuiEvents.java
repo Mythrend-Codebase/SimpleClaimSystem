@@ -97,7 +97,9 @@ public class ClaimGuiEvents implements Listener {
     public void onInventoryClick(InventoryClickEvent event) {
     	Player player = (Player) event.getWhoClicked();
         Inventory inv = event.getClickedInventory();
-        Inventory openInventory = event.getView().getTopInventory();
+        // The top inventory, as the event gives it: InventoryView is an interface since 1.21, and a call on it built
+        // against an older API only works where the server rewrites it.
+        Inventory openInventory = event.getInventory();
 
         if (inv != null) {
         	
@@ -1015,17 +1017,15 @@ public class ClaimGuiEvents implements Listener {
         	if(event.getClick() == ClickType.SHIFT_LEFT) {
         		if(instance.getSettings().getBooleanSetting("economy")) {
                 	if (!instance.getPlayerMain().checkPermPlayer(player, "scs.command.claim.buy")) return;
-        			if(claim.getOwner().equals(player.getName())) {
+                	// The owner by account: a name released by its old owner can be someone else's.
+        			if(claim.getUUID().equals(player.getUniqueId())) {
         				player.sendMessage(instance.getLanguage().getMessage("cant-buy-your-own-claim"));
         				return;
         			}
             		if(claim.getSale()) {
-            			String playerName = player.getName();
-            			String old_owner = claim.getOwner();
-            			String old_name = claim.getName();
         	            double price = claim.getPrice();
-        	            double balance = instance.getVault().getPlayerBalance(playerName);
-        	            // Money checking
+        	            double balance = instance.getVault().getPlayerBalance(player);
+        	            // Money checking (checked again when it is taken)
         	            if (balance < price) {
         	            	player.sendMessage(instance.getLanguage().getMessage("buy-but-not-enough-money"));
         	                return;
@@ -1036,27 +1036,20 @@ public class ClaimGuiEvents implements Listener {
         		            return;
         		        }
                         // Check if player can claim with all these chunks (total)
-                        if (!cPlayer.canClaimTotalWithNumber(instance.getMain().getAllChunksFromAllClaims(playerName).size()+claim.getChunks().size())) {
+                        if (!cPlayer.canClaimTotalWithNumber(instance.getMain().countPlayerChunks(player.getUniqueId())+claim.getChunks().size())) {
                         	player.sendMessage(instance.getLanguage().getMessage("cant-claim-with-so-many-chunks"));
                             return;
                         }
-            			instance.getMain().sellChunk(player, claim)
-            				.thenAccept(success -> {
-            					if (success) {
-            						instance.executeEntitySync(player, () -> {
-    	            	                player.sendMessage(instance.getLanguage().getMessage("buy-claim-success").replace("%name%", old_name).replace("%price%", String.valueOf(price)).replace("%owner%", old_owner.equalsIgnoreCase("*") ? "protected areas" : old_owner).replace("%money-symbol%", instance.getLanguage().getMessage("money-symbol")));
-    	            	                player.closeInventory();
-            						});
-	            	                if(!old_owner.equalsIgnoreCase("*")) {
-	                	                Player target = Bukkit.getPlayer(old_owner);
-	                	                if(target != null && target.isOnline()) {
-	                	                	instance.executeEntitySync(target, () -> target.sendMessage(instance.getLanguage().getMessage("claim-was-sold").replace("%name%", old_name).replace("%buyer%", playerName).replace("%price%", String.valueOf(price)).replace("%money-symbol%", instance.getLanguage().getMessage("money-symbol"))));
-	                	                }
-	            	                }
-            					} else {
-            						instance.executeEntitySync(player, () -> player.sendMessage(instance.getLanguage().getMessage("error")));
-            					}
-            				})
+                        // The claim distance, as for /claim buy (this menu skipped it): no claim of someone else near this one
+                        instance.getMain().isAreaClaimFreeAround(claim, cPlayer.getClaimDistance(), player.getUniqueId())
+                        	.thenAccept(free -> {
+                        		if (!free) {
+                        			instance.executeEntitySync(player, () -> player.sendMessage(instance.getLanguage().getMessage("cannot-claim-because-claim-near")));
+                        			return;
+                        		}
+                        		// Money first with its answer checked, one purchase at a time, handed over only if still for sale
+                        		instance.getMain().buyClaim(player, claim, () -> player.closeInventory());
+                        	})
                             .exceptionally(ex -> {
                                 instance.getLogger().severe("Async GUI operation failed: " + ex.getMessage());
                                 ex.printStackTrace();
@@ -1102,7 +1095,12 @@ public class ClaimGuiEvents implements Listener {
         }
         
         if(clickedSlot == 23) {
-        	instance.getAutopurge().purgeClaims(player);
+        	if (instance.getAutopurge() == null) {
+        		// No purge without its settings: auto-purge is off in config.yml, or its duration is not valid.
+        		player.sendMessage("§cThe purge is off: turn on auto-purge in config.yml with a valid auto-purge-time-without-login.");
+        	} else {
+        		instance.getAutopurge().purgeClaims(player);
+        	}
         	player.closeInventory();
         	return;
         }

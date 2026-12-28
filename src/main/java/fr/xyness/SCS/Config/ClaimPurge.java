@@ -49,6 +49,8 @@ public class ClaimPurge {
      * @return true if the player has been offline for the specified time, false otherwise.
      */
     public boolean hasBeenOfflineFor(OfflinePlayer target) {
+        // Never with no threshold: every player who is offline would count, and lose their claims.
+        if (offlineTime <= 0) return false;
         if (!target.isOnline()) {
             if (!target.hasPlayedBefore()) return false;
             long lastPlayed = target.getLastPlayed();
@@ -82,36 +84,50 @@ public class ClaimPurge {
         int interval = convertTimeToSeconds(time);
         offlineTime = interval * 1000L;
         int ticks = minutes * 60 * 20;
+        // The first pass a few minutes after the start, then every interval: with a long interval (30 days) and a
+        // server restarting more often than that, the purge never ran at all.
+        int firstMinutes = Math.min(minutes, 5);
 
         if (instance.isFolia()) {
             ScheduledTaskPurge = Bukkit.getAsyncScheduler().runAtFixedRate(instance, task -> {
                 purgeClaims();
-            }, minutes, minutes, TimeUnit.MINUTES);
+            }, firstMinutes, minutes, TimeUnit.MINUTES);
         } else {
             BukkitTaskPurge = Bukkit.getScheduler().runTaskTimerAsynchronously(instance, new Runnable() {
                 @Override
                 public void run() {
                     purgeClaims();
                 }
-            }, ticks, ticks);
+            }, firstMinutes * 60L * 20L, ticks);
         }
+    }
+
+    /**
+     * How often the purge runs, in minutes: a plain number is minutes, as it always was; anything else is read as a
+     * duration, like auto-purge-time-without-login ("30m", "12h", "1d", "1w").
+     *
+     * @param raw the configured value.
+     * @return the interval in minutes, or -1 when it cannot be read.
+     */
+    public static int checkIntervalMinutes(String raw) {
+        if (raw == null || raw.isBlank()) return -1;
+        String value = raw.replaceAll("\\s+", "");
+        try {
+            return Integer.parseInt(value);
+        } catch (NumberFormatException notMinutes) {
+            // a duration, below
+        }
+        long seconds = offlineSeconds(value);
+        if (seconds <= 0) return -1;
+        // At least a minute, and at most what a tick count still holds.
+        return (int) Math.max(1, Math.min(Integer.MAX_VALUE / 1200L, seconds / 60));
     }
 
     /**
      * Purge claims of offline players.
      */
     public void purgeClaims() {
-        Map<String, String> players = new HashMap<>();
-        for (String owner : instance.getMain().getClaimsOwners()) {
-        	UUID uuid = instance.getPlayerMain().getPlayerUUID(owner);
-        	if (uuid == null) continue;
-        	OfflinePlayer p = Bukkit.getOfflinePlayer(uuid);
-            if (hasBeenOfflineFor(p)) {
-                int nb = instance.getMain().getPlayerClaimsCount(p.getUniqueId());
-                players.put(owner, String.valueOf(nb));
-                instance.getMain().deleteAllClaims(owner);
-            }
-        }
+        Map<String, String> players = purgeOwners();
         StringBuilder sb = new StringBuilder();
         if (players.isEmpty()) {
             sb.append("no claims removed.");
@@ -133,17 +149,7 @@ public class ClaimPurge {
      * Purge claims manually of offline players.
      */
     public void purgeClaims(Player player) {
-        Map<String, String> players = new HashMap<>();
-        for (String owner : instance.getMain().getClaimsOwners()) {
-        	UUID uuid = instance.getPlayerMain().getPlayerUUID(owner);
-        	if (uuid == null) continue;
-        	OfflinePlayer p = Bukkit.getOfflinePlayer(uuid);
-            if (hasBeenOfflineFor(p)) {
-                int nb = instance.getMain().getPlayerClaimsCount(p.getUniqueId());
-                players.put(owner, String.valueOf(nb));
-                instance.getMain().deleteAllClaims(owner);
-            }
-        }
+        Map<String, String> players = purgeOwners();
         StringBuilder sb = new StringBuilder();
         if (players.isEmpty()) {
             sb.append("no claims removed.");
@@ -162,18 +168,63 @@ public class ClaimPurge {
     }
 
     /**
+     * Deletes the claims of every owner offline for too long. Owners are taken by account (UUID): resolved by name,
+     * a name taken over by someone else after its old owner left could keep or lose the wrong claims.
+     *
+     * @return the purged owners' names and their claims counts
+     */
+    private Map<String, String> purgeOwners() {
+        Map<String, String> players = new HashMap<>();
+        for (UUID uuid : instance.getMain().getClaimsOwnersUUID()) {
+        	OfflinePlayer p = Bukkit.getOfflinePlayer(uuid);
+            if (hasBeenOfflineFor(p)) {
+                int nb = instance.getMain().getPlayerClaimsCount(uuid);
+                String name = instance.getMain().getPlayerClaims(uuid).stream().findFirst().map(c -> c.getOwner()).orElse(uuid.toString());
+                players.put(name, String.valueOf(nb));
+                instance.getMain().deleteAllClaims(uuid);
+            }
+        }
+        return players;
+    }
+
+    /**
      * Converts a time string from the configuration to seconds.
      *
      * @param time the time string to convert.
      * @return the equivalent time in seconds.
      */
+    /**
+     * Reads auto-purge-time-without-login: one or more numbers each followed by its unit ("14d", "2w", "1M", "2w 3d").
+     *
+     * @param raw the configured value.
+     * @return the duration in seconds, or -1 when it is missing, has no unit or is zero. A value read as zero used to
+     * make every offline player's claims purgeable.
+     */
+    public static long offlineSeconds(String raw) {
+        if (raw == null) return -1;
+        String value = raw.replaceAll("\\s+", "");
+        if (!value.matches("(\\d+[smhdwMy])+")) return -1;
+        long seconds = durationSeconds(value);
+        return seconds > 0 ? seconds : -1;
+    }
+
     public int convertTimeToSeconds(String time) {
-        int totalSeconds = 0;
+        return (int) Math.min(Integer.MAX_VALUE, durationSeconds(time));
+    }
+
+    /**
+     * Converts a time string ("5s", "5m", "5h", "5d", "5w", "5M", "5y", or several of them) to seconds.
+     *
+     * @param time the time string to convert.
+     * @return the equivalent time in seconds.
+     */
+    private static long durationSeconds(String time) {
+        long totalSeconds = 0;
         Pattern pattern = Pattern.compile("(\\d+)([smhdwMy])");
         Matcher matcher = pattern.matcher(time);
 
         while (matcher.find()) {
-            int value = Integer.parseInt(matcher.group(1));
+            long value = Long.parseLong(matcher.group(1));
             char unit = matcher.group(2).charAt(0);
 
             switch (unit) {
