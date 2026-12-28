@@ -258,10 +258,12 @@ public class ClaimListGui implements InventoryHolder {
         String members = getMembers(claim);
         String bans = getBans(claim);
 		String[] coordSplit = coords.split(",");
+		String size = String.valueOf(claim.getChunks().size());
 
         for (String s : lore) {
             s = s.replace("%owner%", owner)
                  .replace("%description%", description)
+                 .replace("%chunks-count%", size)
                  .replace("%name%", name)
                  .replace("%x%", coordSplit[1])
                  .replace("%y%", coordSplit[2])
