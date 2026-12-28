@@ -32,6 +32,7 @@ repositories {
 }
 
 dependencies {
+    compileOnly(files("dependencies/MythrendSurvival-1.0.jar"))
     compileOnly(libs.authlib)
     implementation(libs.hikaricp)
     implementation(libs.bmutils)
