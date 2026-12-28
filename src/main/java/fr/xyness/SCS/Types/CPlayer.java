@@ -139,7 +139,7 @@ public class CPlayer {
             }
         }
 
-        return Bukkit.getPluginManager().getPlugin("Survival") == null ? n : n + MythrendSurvival.getBonusClaims(playerId);
+        return Bukkit.getPluginManager().getPlugin("Survival") == null || n == 0 ? n : n + MythrendSurvival.getBonusClaims(playerId);
     }
 
     /**
@@ -499,7 +499,7 @@ public class CPlayer {
             }
         }
 
-        return Bukkit.getPluginManager().getPlugin("Survival") == null ? n : n + MythrendSurvival.getBonusChunks(playerId);
+        return Bukkit.getPluginManager().getPlugin("Survival") == null || n == 0 ? n : n + MythrendSurvival.getBonusChunks(playerId);
     }
 
     // --- Claim eligibility checks ---
